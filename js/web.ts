@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // unkernel for browsers: the universal SDK plus HTTP disks with an
-// IndexedDB overlay, Web Audio output, memory sizing for the device, and
+// IndexedDB overlay, folders picked with the File System Access API as
+// mounts (fsAccessFs), Web Audio output, memory sizing for the device, and
 // the bundled kernel fetched (and compiled while it downloads) from next to
 // this module.
 // Distro images are not downloaded here (GitHub release assets cannot be
@@ -25,6 +26,8 @@ export * from "./core/index.ts";
 export { DATA_DISK_FENCE, DATA_DISK_NAME, DATA_DISK_VERSION, DataDiskSpaceError, IdbStore, clearMovedDataDisk, dataDiskInfo, dataDiskStore, fenceDataDisk, importDataDisk, migrateDataDisk, openDataDisk, openDistroDisk, openHttpDisk, resetDataDisk, resetHttpDisk } from "./web/disk.ts";
 export type { ClearMovedDataDiskOptions, DataDiskBackend, DataDiskInfo, DataDiskNameOptions, HttpDiskOptions, IdbStoreOptions, MigrateDataDiskOptions, OpenDataDiskOptions } from "./web/disk.ts";
 export { OpfsUnavailableError, opfsAvailable, opfsBlocker, opfsDiskBlocker } from "./web/opfs.ts";
+export { fsAccessAvailable, fsAccessFs } from "./web/fsaccess.ts";
+export type { FsAccessFsOptions, FsaDirectoryHandle, FsaFileHandle } from "./web/fsaccess.ts";
 export { DEFAULT_MEMORY_FALLBACK_MIB, autoMemoryMiB, isMobile } from "./web/memory.ts";
 export { createAudioOut } from "./web/audio.ts";
 export type { AudioOut, AudioOutOptions, AudioOutState, AudioOutStats } from "./web/audio.ts";

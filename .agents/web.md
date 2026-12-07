@@ -47,7 +47,9 @@ their top):
   guest's own address in the preview, any other http(s) URL in a new tab,
   each only after the user confirms), `serial.ts` (Web Serial devices on the
   guest's `/dev/ttyACM0..3`), `bluetooth.ts` (the adapter behind the guest's
-  hci0: Web Bluetooth's devices through an emulated LE controller), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
+  hci0: Web Bluetooth's devices through an emulated LE controller), `folders.ts` (folders
+  from this computer mounted in the guest: fsAccessFs, the handles kept in
+  IndexedDB `kw-folders`; no suspend while one is mounted), `wayland.ts` and `wayland/` (the guest's Wayland apps: wland
   on vsock and kwshm), `sw.ts` (the service worker's registration and the
   update check), `profile.ts` (`/profile.html`).
 - Desktop themes (`themes/`, `types.ts` tells what one is): the page's

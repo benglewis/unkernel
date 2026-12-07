@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
 // The interface of a host file system mounted in the guest (vm.mount(),
 // createKernel({ mounts })): what a file system implements (Fs, FsFile)
-// and the shapes it takes and returns. MemoryFs (memfs.ts) and nodeFs()
-// (node/nodefs.ts) implement it; the server that answers the guest with it
+// and the shapes it takes and returns. MemoryFs (memfs.ts), nodeFs()
+// (node/nodefs.ts) and fsAccessFs() (web/fsaccess.ts) implement it; the server that answers the guest with it
 // is 9p.ts.
 
 import type { MaybePromise } from "./block.ts";
