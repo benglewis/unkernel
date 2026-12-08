@@ -639,6 +639,31 @@ then a file the host rewrote reads with its old size (and the old content,
 if the guest had it cached). The options are fixed; there is no setting to
 shorten the window.
 
+#### Mount a folder from the browser
+
+```js
+import { fsAccessFs } from "unkernel";
+
+const readOnly = true;
+const dir = await showDirectoryPicker({ mode: readOnly ? "read" : "readwrite" });   // from a click
+await vm.mount("/mnt/folder", fsAccessFs(dir, { readOnly }), { readOnly });
+```
+
+`fsAccessFs(dir, { readOnly })` serves a `FileSystemDirectoryHandle` from
+the File System Access API. `showDirectoryPicker()` is Chromium-only
+(`fsAccessAvailable()` tells), but any handle works, such as the origin
+private file system's `navigator.storage.getDirectory()`. Mount read-only
+unless the guest has to change the folder: a read/write mount lets guest
+programs change and delete the real files. Without `readOnly`, changes
+answer EROFS until the handle has `readwrite` permission. Writes are not
+passed on one by one: the browser stages them in a copy of the file and
+puts it in place when the guest program calls fsync or closes the file, so
+until then the host sees the old content, and stopping the VM or closing
+the tab loses it. The API has no symlinks or hard links (EOPNOTSUPP,
+EPERM) and no permission bits or owners (files 0644, directories 0755;
+chmod, chown and utimes are ignored). A directory cannot be renamed (EXDEV:
+`mv` copies it instead).
+
 ### Talk over vsock
 
 ```js

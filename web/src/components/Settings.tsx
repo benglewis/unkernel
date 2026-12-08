@@ -8,7 +8,9 @@
 // - Distro: the image, safe mode;
 // - Storage (the old Guest tab's name opens it): the data disk option, its
 //   size, its state with the site's storage quota (StorageQuota.tsx), the
-//   safe-mode note and its actions (Export, Import, Reset, Safe mode);
+//   safe-mode note and its actions (Export, Import, Reset, Safe mode), and
+//   folders from this computer mounted in the guest (at once: folders.ts;
+//   hidden without showDirectoryPicker());
 // - Network: Wisp, Tailscale (TailscaleSettings.tsx: set up, or the node's
 //   status, its exit node, the login server and keys; tailscale.ts), and the
 //   preview of the guest's web servers;
@@ -35,6 +37,7 @@ import { KW } from "../kw.ts";
 import { connectSerial, disconnectSerial, useSerial } from "../serial.ts";
 import { addBluetoothDevice, forgetBluetoothDevice, parseUuids, setBluetoothAdapter, setBluetoothUuids, useBluetooth, type AdapterId, type BluetoothView } from "../bluetooth.ts";
 import { connectUsb, disconnectUsb, useUsb } from "../usb.ts";
+import { grantFolder, mountFolder, unmountFolder, useFolders } from "../folders.ts";
 import { deviceAddress, formatAddress, type SerialPortState, type UsbPortState } from "../sdk.ts";
 import { launch } from "../launcher.ts";
 import { bluetoothShell } from "../apps/tools/bluetooth.ts";
@@ -126,6 +129,57 @@ function Storage() {
 			<StorageOptions />
 			<H3>Data disk</H3>
 			<DataDisk />
+			<Folders />
+		</>
+	);
+}
+
+/** Folders from this computer in the guest (folders.ts); applied at once, outside the Options form. Hidden without showDirectoryPicker(). */
+function Folders() {
+	const v = useFolders();
+	const [readOnly, setReadOnly] = useState(true);
+	const [path, setPath] = useState("");
+	if (!v.available) return null;
+	return (
+		<>
+			<H3>Folders from this computer</H3>
+			<p id="folders-status" className="text-muted">
+				A folder on this computer as a directory in the guest. Files a guest program writes are saved when it closes them (or calls fsync), not at each write.
+				No symlinks. The browser remembers the folder; after a reload it may ask again.
+			</p>
+			{!readOnly && (
+				<p id="folders-warn" className="mt-2 border-l-2 border-warn pl-3 text-fg">
+					Read/write: guest programs can change and delete the real files in the folder.
+				</p>
+			)}
+			{v.folders.length > 0 && (
+				<ul id="folders-list" className="mt-3 flex flex-col gap-1.5">
+					{v.folders.map((f) => (
+						<li key={f.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+							<code className="text-fg">{f.path}</code>
+							<span className="text-muted">{f.name}</span>
+							<span className="mr-auto text-[11.5px] text-faint">{f.readOnly ? "read-only" : <span className="text-warn">read/write</span>}, {f.phase}{f.error ? `: ${f.error}` : ""}</span>
+							{(f.phase === "needs permission" || f.phase === "failed") && (
+								<button type="button" className="btn btn-sm" disabled={!v.running} title={!v.running ? "Once the system runs" : "Ask the browser for access again and mount it"}
+									onClick={() => void grantFolder(f.id)}>{f.phase === "failed" ? "Retry" : "Allow…"}</button>
+							)}
+							<button type="button" className="btn btn-sm" title="Unmount it in the guest and forget the folder"
+								onClick={() => void unmountFolder(f.id)}>Unmount</button>
+						</li>
+					))}
+				</ul>
+			)}
+			<div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+				<label className="flex cursor-pointer items-center gap-1.5 text-muted select-none hover:text-fg">
+					<input id="folders-ro" type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.currentTarget.checked)} />
+					Read-only
+				</label>
+				<input id="folders-path" type="text" autoCapitalize="off" autoComplete="off" spellCheck={false} placeholder="/mnt/<folder name>"
+					value={path} onChange={(e) => setPath(e.currentTarget.value)} className="field h-8 w-52 px-2.5 text-[12.5px]" aria-label="Mount point" />
+				<button id="folders-mount" type="button" className="btn btn-sm" disabled={!v.running}
+					title={!v.running ? "Once the system runs" : "Pick a folder on this computer for the guest"}
+					onClick={() => void mountFolder(readOnly, path).then(() => setPath(""))}>Mount a folder…</button>
+			</div>
 		</>
 	);
 }

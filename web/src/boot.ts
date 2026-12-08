@@ -53,6 +53,7 @@ import { attachTailscale, onTailscaleEvent, tailscaleCheck, tailscaleSpec } from
 import { attachSerial } from "./serial.ts";
 import { attachBluetooth } from "./bluetooth.ts";
 import { attachUsb } from "./usb.ts";
+import { attachFolders, foldersMounted } from "./folders.ts";
 import { cameraIn, micIn, soundOut } from "./media.ts";
 import {
 	BootError, ConsoleRouter, KernelInstance, SnapshotCommitError, WorkerKernel, bundledBoot, createKernel,dataDiskInfo, fenceDataDisk, loadKernelModule, openDistroDisk, opfsAvailable, serveWasiPrograms, snapshotDiskMismatch,
@@ -1111,6 +1112,8 @@ export function start(): void {
 		if (typeof indexedDB === "undefined") throw new Error("this browser has no IndexedDB to keep the session in");
 		// Its session would replace the one the tab with the disk may keep, and would claim a disk it never had.
 		if (otherTab) throw new Error("this tab runs without the data disk, which another tab has: it cannot be suspended");
+		// A resumed session would need the folder back before it runs, which needs the user's click.
+		if (foldersMounted()) throw new Error("a folder from this computer is mounted (Settings, Storage): unmount it to suspend");
 		// The SMP kernel on one CPU (the worker could not start their threads): no load would boot that again.
 		if (smp && vm.stats().cpus !== cfg.cpus) throw new Error(`the SMP kernel runs on ${vm.stats().cpus} of ${cfg.cpus} CPUs here (their threads did not start); set CPUs to 1 under Options to suspend`);
 		const t0 = performance.now();
@@ -1249,6 +1252,7 @@ export function start(): void {
 			// What KW.suspend() refuses for good (it says why when used by hand).
 			if (typeof indexedDB === "undefined") throw new AutoSuspendSkip("this browser has no IndexedDB to keep the session in");
 			if (otherTab) throw new AutoSuspendSkip("this tab runs without the data disk, which another tab has");
+			if (foldersMounted()) throw new AutoSuspendSkip("a folder from this computer is mounted");
 			if (smp && vm && vm.stats().cpus !== cfg.cpus) throw new AutoSuspendSkip(`the SMP kernel runs on ${vm.stats().cpus} of ${cfg.cpus} CPUs here`);
 			// Both at once: a hidden page may have only seconds to run.
 			const [kept, est] = await Promise.all([sessionInfo().catch(() => null), navigator.storage?.estimate?.().catch(() => undefined)]);
@@ -2072,6 +2076,8 @@ export function start(): void {
 		attachBluetooth(vm, (l) => ui.hostLog(l));
 		// USB devices (usb.ts): the WebUSB devices allowed before, and Connect in Settings.
 		attachUsb(vm, (l) => ui.hostLog(l));
+		// Folders from this computer (folders.ts): those kept and still allowed, and Mount a folder in Settings.
+		attachFolders(vm, (l) => ui.hostLog(l));
 		// Wayland apps (wayland.ts): wland's relay connects to vsock port 1023 when the guest's first Wayland app starts.
 		const stopWayland = attachWayland(vm, (l) => ui.hostLog(l));
 		KW.wayland = waylandApi;

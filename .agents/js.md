@@ -1409,7 +1409,7 @@ parts that are easy to get wrong.
   fallback instead). Skipped when the
   kernel has no kwvsock.
 
-## Host file systems (`js/core/fs.ts`, `9p.ts`, `memfs.ts`, `mounts.ts`, `js/node/nodefs.ts`)
+## Host file systems (`js/core/fs.ts`, `9p.ts`, `memfs.ts`, `mounts.ts`, `js/node/nodefs.ts`, `js/web/fsaccess.ts`)
 
 - One 9P2000.L server per VM on vsock port 564, started at the first
   mount. Each mount is its own export with an attach name the server makes
@@ -1523,6 +1523,12 @@ parts that are easy to get wrong.
   write; root may anyway) and chown
   ignored, setattr on a symlink changes only its times. CLI: `--mount
   HOSTDIR:GUESTPATH[:ro]`, repeatable.
+- fsAccessFs(handle) (browsers; the top of `js/web/fsaccess.ts`): a
+  File System Access directory handle. Writes go through one writable
+  stream per open file and reach the file only at fsync or close (the
+  stream's commit), unlike the server's unbuffered writes elsewhere.
+  Tested in `test/9p.test.ts` on a fake of the API
+  (`test/fsaccess-fake.ts`), which matched Chromium's OPFS (2026-12-07).
 - Cache mode (the only one): `cache=readahead` (CACHE_FILE) with
   `metatimeout=1000` (the `9p: add metatimeout` patch, kernel/devices.md), which adds CACHE_META with
   a 1 s limit. A name or attribute the guest has looked up is reused for

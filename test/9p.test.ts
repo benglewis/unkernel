@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>
-// Unit tests for the 9p server (core/9p.ts), MemoryFs (core/memfs.ts) and
-// the mount helpers (core/mounts.ts) without a kernel: a fake Vsock whose
+// Unit tests for the 9p server (core/9p.ts), MemoryFs (core/memfs.ts),
+// fsAccessFs (web/fsaccess.ts, on an in-memory fake of the File System
+// Access API: fsaccess-fake.ts) and the mount helpers (core/mounts.ts) without a kernel: a fake Vsock whose
 // listen() hands the server connections made of in-memory web streams, and
 // a small 9P2000.L client written here, independently of 9p.ts, that plays
 // the guest's kernel. The snapshot test runs the server on a real VsockHost
@@ -14,6 +15,8 @@ import { P9FrameAssembler, serve9p } from "../js/core/9p.ts";
 import { FsError, type Fs, type FsAttr, type FsFile } from "../js/core/fs.ts";
 import { MemoryFs, type MemoryFsChange } from "../js/core/memfs.ts";
 import { hostMode, nodeFs } from "../js/node/nodefs.ts";
+import { fsAccessFs } from "../js/web/fsaccess.ts";
+import { fakeDirectory } from "./fsaccess-fake.ts";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -153,6 +156,7 @@ class Client {
 		const b = typeof data === "string" ? enc.encode(data) : data;
 		return (await this.rpc(T.write, new Enc().u32(fid).u64(offset).u32(b.length).bytes(b))).u32();
 	}
+	async fsync(fid: number) { await this.rpc(T.fsync, new Enc().u32(fid).u32(0)); }
 	async clunk(fid: number) { await this.rpc(T.clunk, new Enc().u32(fid)); }
 	async remove(fid: number) { await this.rpc(T.remove, new Enc().u32(fid)); }
 	async mkdir(dfid: number, name: string) { return (await this.rpc(T.mkdir, new Enc().u32(dfid).str(name).u32(0o755).u32(0))).qid(); }
@@ -1020,6 +1024,166 @@ test("mount helpers: paths, createKernel's mounts checked before boot", () => {
 	assert.ok(toFs(tree) instanceof MemoryFs);
 	const own = new MemoryFs();
 	assert.equal(toFs(own), own);
+});
+
+// --- fsAccessFs on a fake directory handle ---------------------------------------
+
+const EROFS = 30, EACCES = 13, ENOENT = 2, ENOTDIR = 20, EISDIR = 21, ENOTEMPTY = 39, EEXIST = 17, EXDEV = 18;
+
+test("fsAccessFs: attributes, listings and reads; { readOnly } defines no change method (EROFS), open for writing EACCES", async () => {
+	const { mount } = setup();
+	const fake = fakeDirectory({ "a.txt": "hello\n", d: { "b.txt": "b" } });
+	const fs = fsAccessFs(fake.dir, { readOnly: true });
+	for (const k of ["create", "mkdir", "remove", "rename", "setattr", "symlink", "link"] as const) assert.equal(fs[k], undefined, k);
+	const { c } = await mount(fs);
+	const f = await c.open("a.txt");
+	assert.equal(dec.decode(await c.read(f, 0, 100)), "hello\n");
+	assert.equal(dec.decode(await c.read(f, 1, 3)), "ell");
+	assert.deepEqual(await c.getattr(f).then((a) => [a.mode, a.uid, a.gid, a.size]), [0o100644, 1000, 1000, 6]);
+	assert.equal((await c.getattr((await c.walk(0, ["d"])).fid)).mode, 0o40755);
+	assert.ok((await c.walk(0, ["d", "b.txt"])).qids[1]!.path >= 1n << 63n, "inode numbers from the path");
+	assert.deepEqual((await c.readdirAll(await c.open("d"))).sort(), [".", "..", "b.txt"]);
+	assert.deepEqual((await c.readdirAll(await c.open(""))).sort(), [".", "..", "a.txt", "d"]);
+	await assert.rejects(c.open("a.txt", O_RDWR), errno(EACCES));
+	await assert.rejects(c.lcreate((await c.walk(0, [])).fid, "n"), errno(EROFS));
+	await assert.rejects(c.mkdir(0, "m"), errno(EROFS));
+	await assert.rejects(c.unlinkat(0, "a.txt"), errno(EROFS));
+	await assert.rejects(c.renameat(0, "a.txt", 0, "z"), errno(EROFS));
+	await assert.rejects(c.truncate((await c.walk(0, ["a.txt"])).fid, 0), errno(EROFS));
+	assert.equal(fake.read("a.txt"), "hello\n");
+});
+
+test("fsAccessFs: without readwrite permission changes answer EROFS and writes EACCES, until it is granted", async () => {
+	const { mount } = setup();
+	const fake = fakeDirectory({ "a.txt": "x" }, { permission: "prompt" });
+	const { c } = await mount(fsAccessFs(fake.dir));
+	assert.equal(dec.decode(await c.read(await c.open("a.txt"), 0, 9)), "x");
+	await assert.rejects(c.open("a.txt", O_WRONLY), errno(EACCES));
+	await assert.rejects(c.open("a.txt", O_RDONLY | O_TRUNC), errno(EACCES));
+	await assert.rejects(c.mkdir(0, "m"), errno(EROFS));
+	await assert.rejects(c.unlinkat(0, "a.txt"), errno(EROFS));
+	fake.opts.permission = "granted";
+	await c.mkdir(0, "m");
+	assert.equal((await c.getattr((await c.walk(0, ["m"])).fid)).mode, 0o40755);
+});
+
+test("fsAccessFs: ENOENT, ENOTDIR, EISDIR, ENOTEMPTY and EEXIST; no symlinks or hard links", async () => {
+	const { mount } = setup();
+	const fake = fakeDirectory({ "f.txt": "x", d: { "in.txt": "1" }, empty: {} });
+	const { c } = await mount(fsAccessFs(fake.dir));
+	await assert.rejects(c.walk(0, ["nope"]), errno(ENOENT));
+	assert.equal((await c.walk(0, ["d", "nope"])).qids.length, 1, "a partial walk");
+	await assert.rejects(c.walk((await c.walk(0, ["d"])).fid, ["nope"]), errno(ENOENT));
+	assert.equal((await c.walk(0, ["f.txt", "x"])).qids.length, 1, "a walk stops at a file");
+	await assert.rejects(Promise.resolve(fsAccessFs(fake.dir).readdir("/f.txt")), (e: { code?: string }) => e.code === "ENOTDIR");
+	await assert.rejects(Promise.resolve(fsAccessFs(fake.dir).getattr("/f.txt/x")), (e: { code?: string }) => e.code === "ENOTDIR");
+	await assert.rejects(c.unlinkat(0, "d", 0x200), errno(ENOTEMPTY));
+	await assert.rejects(c.unlinkat(0, "f.txt", 0x200), errno(ENOTDIR));
+	await assert.rejects(c.unlinkat(0, "d"), errno(EISDIR));
+	await assert.rejects(c.unlinkat(0, "gone"), errno(ENOENT));
+	await assert.rejects(c.mkdir(0, "d"), errno(EEXIST));
+	await assert.rejects(c.lcreate((await c.walk(0, [])).fid, "f.txt", O_RDWR | O_EXCL), errno(EEXIST));
+	await assert.rejects(c.symlink(0, "l", "/f.txt"), errno(95));
+	await assert.rejects(c.link(0, (await c.walk(0, ["f.txt"])).fid, "h"), errno(1));
+	await c.unlinkat(0, "empty", 0x200);
+	await c.unlinkat((await c.walk(0, ["d"])).fid, "in.txt");
+	await c.unlinkat(0, "d", 0x200);
+	assert.deepEqual((await c.readdirAll(await c.open(""))).sort(), [".", "..", "f.txt"]);
+	await assert.rejects(c.walk(0, ["d"]), errno(ENOENT), "a removed directory's cached handle is gone");
+	await c.mkdir(0, "d");
+	assert.deepEqual(await c.readdirAll(await c.open("d")), [".", ".."], "a directory made again under the old name is the new one");
+	await c.mkdir(0, "host");
+	await fake.dir.removeEntry("host");
+	await (await fake.dir.getFileHandle("host", { create: true })).getFile();
+	assert.equal((await c.getattr((await c.walk(0, ["host"])).fid)).mode, 0o100644, "a directory the host replaced with a file is seen");
+	await fake.dir.removeEntry("host");
+	await assert.rejects(c.walk(0, ["host"]), errno(ENOENT), "and one it removed");
+});
+
+test("fsAccessFs: rename moves a file in and across directories, over a file, and an open file follows it; directories and engines without move() get EXDEV", async () => {
+	const { mount } = setup();
+	const fake = fakeDirectory({ "a.txt": "aaa", "b.txt": "bbb", d: {}, e: { x: "x" } });
+	const { c } = await mount(fsAccessFs(fake.dir));
+	const open = await c.open("a.txt");
+	await c.renameat(0, "a.txt", 0, "a2.txt");
+	assert.equal(fake.read("a2.txt"), "aaa");
+	assert.equal(fake.read("a.txt"), undefined);
+	assert.equal(dec.decode(await c.read(open, 0, 9)), "aaa", "an open file follows its rename");
+	await c.renameat(0, "a2.txt", (await c.walk(0, ["d"])).fid, "moved.txt");
+	assert.equal(fake.read("d/moved.txt"), "aaa");
+	assert.equal(dec.decode(await c.read(open, 0, 9)), "aaa", "and its move to another directory");
+	await c.renameat((await c.walk(0, ["d"])).fid, "moved.txt", 0, "b.txt");
+	assert.equal(fake.read("b.txt"), "aaa", "a file in the way is replaced");
+	await assert.rejects(c.renameat(0, "b.txt", 0, "e"), errno(EISDIR));
+	await assert.rejects(c.renameat(0, "e", 0, "e2"), errno(EXDEV), "a directory is not moved: mv copies instead");
+	assert.equal(fake.read("e/x"), "x");
+	const old = fakeDirectory({ "a.txt": "a" }, { noMove: true });
+	const o = (await mount(fsAccessFs(old.dir))).c;
+	await assert.rejects(o.renameat(0, "a.txt", 0, "b.txt"), errno(EXDEV));
+	assert.equal(old.read("a.txt"), "a");
+
+	// A move that fails never costs the file it would have replaced.
+	const held = fakeDirectory({ "src.txt": "new", "dst.txt": "old" });
+	const hc = (await mount(fsAccessFs(held.dir))).c;
+	const stream = await (await held.dir.getFileHandle("dst.txt")).createWritable({ keepExistingData: true });
+	await assert.rejects(hc.renameat(0, "src.txt", 0, "dst.txt"), errno(16), "EBUSY while the host writes the file in the way");
+	assert.equal(held.read("dst.txt"), "old", "the file in the way is kept");
+	assert.equal(held.read("src.txt"), "new");
+	await stream.abort!();
+	await hc.renameat(0, "src.txt", 0, "dst.txt");
+	assert.equal(held.read("dst.txt"), "new");
+	const keep = fakeDirectory({ "src.txt": "new", "dst.txt": "old" }, { noReplace: true });
+	const kc = (await mount(fsAccessFs(keep.dir))).c;
+	await assert.rejects(kc.renameat(0, "src.txt", 0, "dst.txt"), errno(EXDEV), "a move() that will not replace: mv copies over it instead");
+	assert.equal(keep.read("dst.txt"), "old");
+	assert.equal(keep.read("src.txt"), "new");
+	await kc.renameat(0, "src.txt", 0, "free.txt");
+	assert.equal(keep.read("free.txt"), "new", "and moves to a free name");
+});
+
+test("fsAccessFs: writes reach the file at fsync and close; an open file reads its own writes; truncate by name, by open file and O_TRUNC", async () => {
+	const { mount } = setup();
+	const fake = fakeDirectory({ "f.txt": "0123456789", "g.txt": "keep me" });
+	const { c } = await mount(fsAccessFs(fake.dir));
+	const f = await c.open("f.txt", O_RDWR);
+	assert.equal(await c.write(f, 2, "ab"), 2);
+	assert.equal(await c.write(f, 12, "zz"), 2, "past the end: a hole of zeros");
+	assert.equal(fake.read("f.txt"), "0123456789", "not in the file before fsync");
+	assert.equal((await c.getattr(f)).size, 14, "the open file's size has the writes");
+	assert.equal((await c.getattr((await c.walk(0, ["f.txt"])).fid)).size, 14, "so has a getattr by name while it is open");
+	await c.fsync(f);
+	assert.equal(fake.read("f.txt"), "01ab456789\0\0zz", "in place after fsync");
+	await c.write(f, 0, "X");
+	assert.equal(dec.decode(await c.read(f, 0, 3)), "X1a", "a read through the same file sees its write");
+	await c.write(f, 1, "Y");
+	await c.clunk(f);
+	assert.equal(fake.read("f.txt"), "XYab456789\0\0zz", "in place after close");
+	const again = await c.open("f.txt");
+	assert.equal(dec.decode(await c.read(again, 0, 4)), "XYab", "a new open reads it");
+
+	await c.truncate((await c.walk(0, ["f.txt"])).fid, 4);
+	assert.equal(fake.read("f.txt"), "XYab", "truncate by name is in place at once");
+	const t = await c.open("f.txt", O_RDWR);
+	await c.truncate(t, 1);
+	await c.fsync(t);
+	assert.equal(fake.read("f.txt"), "X");
+	await c.truncate(t, 3);
+	await c.clunk(t);
+	assert.equal(fake.read("f.txt"), "X\0\0", "growing by truncate fills with zeros");
+	const tr = await c.open("g.txt", O_WRONLY | O_TRUNC);
+	assert.equal((await c.getattr(tr)).size, 0);
+	await c.write(tr, 0, "new");
+	await c.clunk(tr);
+	assert.equal(fake.read("g.txt"), "new");
+
+	const d = (await c.walk(0, [])).fid;
+	await c.lcreate(d, "made.txt");
+	await c.write(d, 0, "made\n");
+	assert.equal(fake.read("made.txt"), "", "created empty, written at close");
+	await c.clunk(d);
+	assert.equal(fake.read("made.txt"), "made\n");
+	await c.unlinkat(0, "made.txt");
+	assert.equal(fake.read("made.txt"), undefined);
 });
 
 // --- Snapshots: a real VsockHost, and the guest's end of the vsock protocol ---------

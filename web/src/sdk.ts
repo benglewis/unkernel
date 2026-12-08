@@ -17,6 +17,7 @@ export { DEFAULT_MEMORY_FALLBACK_MIB, autoMemoryMiB } from "../../js/web/memory.
 export { DATA_DISK_NAME, DataDiskSpaceError, dataDiskInfo, fenceDataDisk, importDataDisk, openDataDisk, openDistroDisk, resetDataDisk } from "../../js/web/disk.ts";
 export type { DataDiskBackend, DataDiskInfo } from "../../js/web/disk.ts";
 export { opfsAvailable, opfsBlocker } from "../../js/web/opfs.ts";
+export { fsAccessAvailable, fsAccessFs } from "../../js/web/fsaccess.ts";
 export { createAudioOut } from "../../js/web/audio.ts";
 export { createAudioIn } from "../../js/web/audio-in.ts";
 export { createCamera } from "../../js/web/camera.ts";
