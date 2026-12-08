@@ -1121,6 +1121,24 @@ test("fsAccessFs: rename moves a file in and across directories, over a file, an
 	const o = (await mount(fsAccessFs(old.dir))).c;
 	await assert.rejects(o.renameat(0, "a.txt", 0, "b.txt"), errno(EXDEV));
 	assert.equal(old.read("a.txt"), "a");
+
+	// A move that fails never costs the file it would have replaced.
+	const held = fakeDirectory({ "src.txt": "new", "dst.txt": "old" });
+	const hc = (await mount(fsAccessFs(held.dir))).c;
+	const stream = await (await held.dir.getFileHandle("dst.txt")).createWritable({ keepExistingData: true });
+	await assert.rejects(hc.renameat(0, "src.txt", 0, "dst.txt"), errno(16), "EBUSY while the host writes the file in the way");
+	assert.equal(held.read("dst.txt"), "old", "the file in the way is kept");
+	assert.equal(held.read("src.txt"), "new");
+	await stream.abort!();
+	await hc.renameat(0, "src.txt", 0, "dst.txt");
+	assert.equal(held.read("dst.txt"), "new");
+	const keep = fakeDirectory({ "src.txt": "new", "dst.txt": "old" }, { noReplace: true });
+	const kc = (await mount(fsAccessFs(keep.dir))).c;
+	await assert.rejects(kc.renameat(0, "src.txt", 0, "dst.txt"), errno(EXDEV), "a move() that will not replace: mv copies over it instead");
+	assert.equal(keep.read("dst.txt"), "old");
+	assert.equal(keep.read("src.txt"), "new");
+	await kc.renameat(0, "src.txt", 0, "free.txt");
+	assert.equal(keep.read("free.txt"), "new", "and moves to a free name");
 });
 
 test("fsAccessFs: writes reach the file at fsync and close; an open file reads its own writes; truncate by name, by open file and O_TRUNC", async () => {

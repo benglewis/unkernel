@@ -5,12 +5,14 @@
 // Chromium's: handles name a path (a handle to a removed entry fails with
 // NotFoundError, move() changes its own path), errors are DOMExceptions
 // with the browser's names, removeEntry() of a non-empty directory without
-// `recursive` is InvalidModificationError, and a writable stream writes to
-// a copy of the file that close() puts in place (abort() drops it).
+// `recursive` is InvalidModificationError, a writable stream writes to a
+// copy of the file that close() puts in place (abort() drops it), and
+// move() replaces a file at the new name, but fails without touching it
+// (NoModificationAllowedError) while either file has a stream open.
 
 import type { FsaDirectoryHandle, FsaFileHandle } from "../js/web/fsaccess.ts";
 
-type Node = { kind: "file"; data: Uint8Array; mtime: number } | { kind: "directory"; children: Map<string, Node> };
+type Node = { kind: "file"; data: Uint8Array; mtime: number; writers?: number } | { kind: "directory"; children: Map<string, Node> };
 type Permission = "granted" | "denied" | "prompt";
 
 const err = (name: string, msg = name) => new DOMException(msg, name);
@@ -20,6 +22,8 @@ export interface FakeOptions {
 	permission?: Permission;
 	/** Leave move() out, as engines without it. */
 	noMove?: boolean;
+	/** move() refuses a name that holds a file (InvalidModificationError) instead of replacing it. */
+	noReplace?: boolean;
 }
 
 class Base {
@@ -72,8 +76,14 @@ class FakeFile extends Base implements FsaFileHandle {
 	}
 	async createWritable(o: { keepExistingData?: boolean } = {}) {
 		if (this.root.opts.permission && this.root.opts.permission !== "granted") throw err("NotAllowedError");
-		let swap = o.keepExistingData ? this.#file().data.slice() : (this.#file(), new Uint8Array(0));
+		const node = this.#file();
+		let swap = o.keepExistingData ? node.data.slice() : new Uint8Array(0);
 		let done = false;
+		node.writers = (node.writers ?? 0) + 1;
+		const end = () => {
+			done = true;
+			node.writers!--;
+		};
 		const live = () => {
 			if (done) throw new TypeError("the stream is closed");
 		};
@@ -96,13 +106,13 @@ class FakeFile extends Base implements FsaFileHandle {
 			},
 			close: async () => {
 				live();
-				done = true;
+				end();
 				const f = this.#file();
 				f.data = swap;
 				f.mtime = Date.now();
 			},
 			abort: async () => {
-				done = true;
+				if (!done) end();
 			},
 		};
 	}
@@ -112,7 +122,9 @@ class FakeFile extends Base implements FsaFileHandle {
 		const to = dest ? [...(dest as unknown as FakeDir).path, name] : [...this.path.slice(0, -1), name];
 		const node = this.#file();
 		const parent = new FakeDir(this.root, to.slice(0, -1)).dir();
-		if (parent.children.get(name)?.kind === "directory") throw err("InvalidModificationError");
+		const there = parent.children.get(name);
+		if (there?.kind === "directory" || (there && this.root.opts.noReplace)) throw err("InvalidModificationError");
+		if (node.writers || (there?.kind === "file" && there.writers)) throw err("NoModificationAllowedError");
 		(new FakeDir(this.root, this.path.slice(0, -1)).dir()).children.delete(this.name);
 		parent.children.set(name, node);
 		this.path = to;

@@ -35,10 +35,12 @@
 // the whole file, so a program that writes and reads one big file in turn
 // (a database) is slow here.
 //
-// A rename moves a file with FileSystemHandle.move() (it replaces a file at
-// the new name by removing that first: not atomic). Directories cannot be
-// moved and a browser without move() moves nothing: both answer EXDEV, and
-// the guest's mv copies and removes instead. A file open in the guest
+// A rename moves a file with FileSystemHandle.move(), which replaces a file
+// at the new name (Chromium's does); the file there is never removed first,
+// so a move that fails leaves it as it was (EBUSY while the host writes it).
+// Directories cannot be moved, and a browser without move(), or whose move()
+// will not replace a file, moves nothing: those answer EXDEV, and the
+// guest's mv copies and removes instead. A file open in the guest
 // follows its rename (they share the moved handle), but not its removal:
 // reads of an open file removed meanwhile fail with ENOENT. statfs reports
 // no sizes (the API has none).
@@ -389,14 +391,21 @@ export function fsAccessFs(dir: FsaDirectoryHandle | FileSystemDirectoryHandle, 
 			if (typeof h.move !== "function") throw new FsError("EXDEV", "this browser cannot move files");
 			const fromDir = parentOf(from), toDir = parentOf(to);
 			const target = await dirAt(toDir);
-			if (await exists(to)) {
-				const t = await entryAt(to);
-				if (t.kind === "directory") throw new FsError("EISDIR", to);
+			// The file at `to`, if any, is replaced by move() itself and never removed here: should the move
+			// fail, it is still there. Its open files' writes are put in place first (an open stream blocks the move).
+			const replacing = await exists(to);
+			if (replacing) {
+				if ((await entryAt(to)).kind === "directory") throw new FsError("EISDIR", to);
 				await commitOpen(to);
-				await mapped(to, () => target.removeEntry(nameOf(to)));
 			}
 			await commitOpen(from);
-			await mapped(from, () => (fromDir === toDir ? h.move!(nameOf(to)) : h.move!(target, nameOf(to))));
+			try {
+				await (fromDir === toDir ? h.move(nameOf(to)) : h.move(target, nameOf(to)));
+			} catch (e) {
+				// An engine whose move() will not replace a file: EXDEV, so that the guest's mv copies over it instead.
+				if (replacing && (e as Error)?.name === "InvalidModificationError") throw new FsError("EXDEV", `${to}: this browser cannot move a file over another`);
+				throw errnoOf(e, from);
+			}
 			const o = open.get(from);
 			if (o) {
 				open.delete(from);
